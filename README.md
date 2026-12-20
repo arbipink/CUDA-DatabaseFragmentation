@@ -88,3 +88,79 @@ utama, `init.sql` membuat akun replikasi menggunakan nilai
 `REPLICATION_PASSWORD`. Jika volume server utama sudah berisi database,
 mengubah `.env` tidak akan mengubah akun database yang sudah ada. Hapus volume
 hanya jika memang ingin membuat ulang database dari awal.
+
+## Latihan CUDA: klasifikasi log dengan Tabular MLP
+
+File `mlp_cuda.cu` berisi contoh MLP tabular yang dilatih menggunakan GPU CUDA dan
+membaca data langsung dari view PostgreSQL `network_log`. Program mengambil
+`destination_port`, `bytes_sent`, dan `protocol` sebagai tiga fitur input; kolom
+`category` menjadi label empat kelas (`normal`, `ddos`, `bruteforce`, `exploit`).
+Kolom `message` dan label tidak dipakai sebagai fitur. Data diacak dengan seed
+tetap, lalu dibagi 80% untuk training dan 20% untuk evaluasi. MLP memiliki bentuk
+`3 -> 16 -> 12 -> 4`, menggunakan ReLU, softmax, cross-entropy, dan mini-batch
+SGD. Kernel CUDA menghitung gradien per baris data dan mengaplikasikan update
+bobot.
+
+Dataset `init.sql` sengaja sederhana dan deterministik: `destination_port`
+berkaitan langsung dengan kategori. Jadi latihan ini mengajarkan alur kerja MLP
+serta integrasi CUDA/PostgreSQL, bukan mengukur kemampuan model mendeteksi
+serangan pada data jaringan dunia nyata. Akurasi yang tinggi pada data ini tidak
+berarti model siap digunakan untuk keamanan produksi.
+
+### Persyaratan
+
+Di mesin yang menjalankan latihan:
+
+- GPU NVIDIA dengan driver yang kompatibel dengan CUDA Toolkit.
+- CUDA Toolkit (`nvcc`), C++ compiler, dan `pkg-config`.
+- Header/library PostgreSQL `libpq` (misalnya paket `libpq-dev` di Ubuntu).
+- Header/library NVML dari driver NVIDIA (misalnya paket `libnvidia-ml-dev` di Ubuntu)
+  untuk membaca utilisasi GPU.
+- PostgreSQL dari Compose di atas sudah berjalan dan data `network_log` sudah ada.
+
+Contoh instalasi dependensi di Ubuntu (driver dan CUDA Toolkit perlu dipasang
+sesuai panduan NVIDIA untuk GPU/versi Ubuntu yang digunakan):
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libpq-dev libnvidia-ml-dev
+```
+
+### Build dan jalankan
+
+1. Jalankan database dari direktori proyek, dengan `.env` yang sudah diisi
+   `POSTGRES_PASSWORD` dan `REPLICATION_PASSWORD`:
+
+   ```sh
+   podman compose up -d postgres-primary
+   ```
+
+   Tunggu sampai database siap. Cek dengan `podman compose ps` atau:
+
+   ```sh
+   podman compose exec postgres-primary pg_isready -U app -d network_logs
+   ```
+
+2. Pastikan `nvcc` dan `pkg-config` dapat ditemukan, lalu build dari direktori
+   proyek:
+
+   ```sh
+   nvcc -O2 -std=c++17 -Xcompiler=-pthread $(pkg-config --cflags libpq) mlp_cuda.cu -o mlp_cuda $(pkg-config --libs libpq) -lnvidia-ml
+   ```
+
+3. Atur koneksi ke PostgreSQL. Contoh ini menganggap nilai password sama dengan
+   `POSTGRES_PASSWORD` di `.env`; ganti placeholder dengan password lokal Anda:
+
+   ```sh
+   export PGHOST=127.0.0.1
+   export PGPORT=5432
+   export PGDATABASE=network_logs
+   export PGUSER=app
+   export PGPASSWORD='password-lokal-anda'
+   ```
+
+4. Jalankan program:
+
+   ```sh
+   ./mlp_cuda
+   ```
